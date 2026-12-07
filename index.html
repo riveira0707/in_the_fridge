@@ -72,17 +72,6 @@
   .expired { color: #ff4d6d; font-weight: bold; }
   .soon { color: #ef8a00; font-weight: bold; }
   .ok { color: #2fa84f; font-weight: bold; }
-  .quick-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-  .quick { position: relative; text-align: left; padding-right: 28px; }
-  .quick:nth-child(4n+1) { background: #ffe0ec; }
-  .quick:nth-child(4n+2) { background: #fff1c2; }
-  .quick:nth-child(4n+3) { background: #d9f5e0; }
-  .quick:nth-child(4n+4) { background: #dcefff; }
-  .quick .del {
-    position: absolute; top: 2px; right: 6px; min-height: auto;
-    padding: 2px 6px; border: none; background: transparent;
-    color: #999; box-shadow: none;
-  }
   .tabs { display: flex; gap: 8px; margin: 14px 0 6px; }
   .tabs button { flex: 1; background: #fff; }
   .tabs button.active { background: #4cc9f0; color: #fff; box-shadow: 0 3px 0 #2a9fc7; }
@@ -98,10 +87,6 @@
 <div id="allArea"></div>
 
 <div class="warn" id="warn"></div>
-
-<h2>⚡ クイック追加</h2>
-<div class="quick-grid" id="quickGrid"></div>
-<p id="quickEmpty" style="color:#666;font-size:14px;">まだボタンはありません。下から1品入力するとボタンができます。</p>
 
 <div class="tabs">
   <button id="tabManual" class="active">✏️ 手入力</button>
@@ -134,16 +119,15 @@
 
 <script>
 const DAYS = { "魚":2, "肉":3, "野菜":5, "惣菜":2, "乳製品":7, "卵":14, "その他":7 };
-const KEY_ITEMS = "fridge_items_v1", KEY_QUICK = "fridge_quick_v1";
+const KEY_ITEMS = "fridge_items_v1";
 let items = JSON.parse(localStorage.getItem(KEY_ITEMS) || "[]");
-let quick = JSON.parse(localStorage.getItem(KEY_QUICK) || "[]");
 
 const $ = id => document.getElementById(id);
 const todayStr = () => { const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
 const addDays = (s,n) => { const d=new Date(s+"T00:00:00"); d.setDate(d.getDate()+n); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
 const daysLeft = s => Math.round((new Date(s+"T00:00:00") - new Date(todayStr()+"T00:00:00")) / 86400000);
 const fmtDT = iso => { const d=new Date(iso); return d.getFullYear()+"/"+(d.getMonth()+1)+"/"+d.getDate()+" "+String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"); };
-function save(){ localStorage.setItem(KEY_ITEMS, JSON.stringify(items)); localStorage.setItem(KEY_QUICK, JSON.stringify(quick)); }
+function save(){ localStorage.setItem(KEY_ITEMS, JSON.stringify(items)); }
 function say(t){ $("status").textContent = t; }
 
 function guessCategory(name){
@@ -156,20 +140,12 @@ function guessCategory(name){
   return "その他";
 }
 
-function registerQuick(name, category){
-  const q = quick.find(x => x.name === name);
-  if (q) { q.useCount++; q.lastUsed = Date.now(); q.category = category; }
-  else quick.push({ name, category, useCount:1, lastUsed:Date.now() });
-  quick.sort((a,b) => b.useCount - a.useCount || b.lastUsed - a.lastUsed);
-}
-
 function addItem(name, bought, expiry){
   name = (name||"").trim(); if (!name) return;
   const category = guessCategory(name);
   bought = bought || todayStr();
   expiry = expiry || addDays(bought, DAYS[category] ?? 7);
   items.push({ id: Date.now()+Math.random(), name, category, bought, expiry, createdAt: new Date().toISOString() });
-  registerQuick(name, category);
   save(); render();
 }
 
@@ -200,21 +176,6 @@ function render(){
     b3.onclick = () => { if (confirm(i.name + " を使い切りましたか？")) { items = items.filter(x => x.id !== i.id); save(); render(); } };
     row.append(b1, b2, b3); div.appendChild(row);
     $("list").appendChild(div);
-  });
-  $("quickGrid").innerHTML = "";
-  $("quickEmpty").style.display = quick.length ? "none" : "";
-  quick.forEach(q => {
-    const b = document.createElement("button"); b.className = "quick";
-    b.innerHTML = "<span></span><span class='del'>×</span>";
-    b.querySelector("span").textContent = q.name;
-    b.onclick = e => {
-      if (e.target.classList.contains("del")) {
-        if (confirm("ボタン「"+q.name+"」を消しますか？（冷蔵庫の中身は消えません）")) { quick = quick.filter(x => x !== q); save(); render(); }
-        return;
-      }
-      addItem(q.name); say(q.name + " を追加しました（" + fmtDT(new Date().toISOString()) + "）");
-    };
-    $("quickGrid").appendChild(b);
   });
   $("showAllBtn").textContent = "今あるものを全部表示（全" + items.length + "品）";
 }
