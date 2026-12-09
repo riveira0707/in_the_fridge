@@ -78,10 +78,36 @@
   .hidden { display: none; }
   #status { color: #e0527f; min-height: 20px; font-size: 14px; font-weight: bold; }
   #showAllBtn { background: linear-gradient(90deg, #4cc9f0, #7b8bff); box-shadow: 0 4px 0 #4a5fd0; }
+  .login-card { background: #fff; border-radius: 20px; padding: 24px 16px; margin-top: 30px; text-align: center; box-shadow: 0 4px 12px rgba(0,0,0,0.1); }
+  .login-card p { color: #555; font-size: 14px; }
+  #loginMsg { color: #c62828; font-size: 14px; font-weight: bold; }
+  .user-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; color: #555; margin-bottom: 8px; }
+  .user-bar button { min-height: 34px; font-size: 13px; padding: 4px 10px; }
+  .migrate { background: #fffbe0; border: 3px dashed #ffb703; border-radius: 16px; padding: 10px 14px; margin: 12px 0; font-size: 14px; }
 </style>
 </head>
 <body>
-<h1> 冷蔵庫の中身管理 </h1>
+<h1>冷蔵庫の中身管理 </h1>
+
+<!-- ログイン画面 -->
+<div id="loginView" class="login-card hidden">
+  <p>Googleでログインすると、どの端末でも同じ中身が見られます。</p>
+  <button class="primary" id="loginBtn">Googleでログイン</button>
+  <p id="loginMsg"></p>
+</div>
+
+<!-- メイン画面 -->
+<div id="appView" class="hidden">
+
+<div class="user-bar">
+  <span id="userInfo"></span>
+  <button id="logoutBtn">ログアウト</button>
+</div>
+
+<div class="migrate hidden" id="migrateBox">
+  この端末に保存されていた古いデータがあります。<br>
+  <button id="migrateBtn" style="margin-top:6px;width:100%;">クラウドに移す（1回だけ）</button>
+</div>
 
 <button class="primary" id="showAllBtn">今あるものを全部表示</button>
 <div id="allArea"></div>
@@ -114,22 +140,105 @@
 
 <p id="status"></p>
 
-<h2>🥬 冷蔵庫にあるもの（期限が近い順）</h2>
+<h2> 冷蔵庫にあるもの（期限が近い順）</h2>
 <div id="list"></div>
 
-<script>
+</div><!-- /appView -->
+
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+import { getAuth, onAuthStateChanged, GoogleAuthProvider, signInWithPopup, signOut }
+  from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager,
+  collection, doc, addDoc, updateDoc, deleteDoc, onSnapshot, writeBatch }
+  from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+const firebaseConfig = {
+  apiKey: "AIzaSyBfewGDoDccwkmX-l06-s-jDFGc_jf-6I0",
+  authDomain: "fridge-app-25a70.firebaseapp.com",
+  projectId: "fridge-app-25a70",
+  storageBucket: "fridge-app-25a70.firebasestorage.app",
+  messagingSenderId: "654498366952",
+  appId: "1:654498366952:web:5d043311d9a01cdf37d05d"
+};
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = initializeFirestore(app, {
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
+});
+
 const DAYS = { "魚":2, "肉":3, "野菜":5, "惣菜":2, "乳製品":7, "卵":14, "その他":7 };
-const KEY_ITEMS = "fridge_items_v1";
-let items = JSON.parse(localStorage.getItem(KEY_ITEMS) || "[]");
+const KEY_ITEMS = "fridge_items_v1", KEY_MIGRATED = "fridge_migrated_v1";
+let items = [];
+let uid = null, unsubItems = null;
 
 const $ = id => document.getElementById(id);
 const todayStr = () => { const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
 const addDays = (s,n) => { const d=new Date(s+"T00:00:00"); d.setDate(d.getDate()+n); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
 const daysLeft = s => Math.round((new Date(s+"T00:00:00") - new Date(todayStr()+"T00:00:00")) / 86400000);
 const fmtDT = iso => { const d=new Date(iso); return d.getFullYear()+"/"+(d.getMonth()+1)+"/"+d.getDate()+" "+String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0"); };
-function save(){ localStorage.setItem(KEY_ITEMS, JSON.stringify(items)); }
 function say(t){ $("status").textContent = t; }
+const itemsCol = () => collection(db, "users", uid, "items");
+const fail = e => say("エラー：" + (e && e.message ? e.message : e));
 
+/* ---------- ログイン ---------- */
+$("loginBtn").onclick = async () => {
+  $("loginMsg").textContent = "";
+  try { await signInWithPopup(auth, new GoogleAuthProvider()); }
+  catch (e) { $("loginMsg").textContent = "ログインできませんでした：" + (e.code || e.message); }
+};
+$("logoutBtn").onclick = () => { if (confirm("ログアウトしますか？")) signOut(auth); };
+
+onAuthStateChanged(auth, user => {
+  if (unsubItems) { unsubItems(); unsubItems = null; }
+  if (user) {
+    uid = user.uid;
+    $("userInfo").textContent = (user.displayName || user.email || "ログイン中");
+    $("loginView").classList.add("hidden");
+    $("appView").classList.remove("hidden");
+    unsubItems = onSnapshot(itemsCol(), snap => {
+      items = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+      render();
+    }, fail);
+    checkMigrate();
+  } else {
+    uid = null; items = [];
+    $("appView").classList.add("hidden");
+    $("loginView").classList.remove("hidden");
+  }
+});
+
+/* ---------- 古いデータの移行 ---------- */
+function localItems(){
+  try { return JSON.parse(localStorage.getItem(KEY_ITEMS) || "[]"); }
+  catch { return []; }
+}
+function checkMigrate(){
+  const has = localItems().length > 0;
+  $("migrateBox").classList.toggle("hidden", !(has && !localStorage.getItem(KEY_MIGRATED)));
+}
+$("migrateBtn").onclick = async () => {
+  const list = localItems();
+  try {
+    for (let s = 0; s < list.length; s += 400) {
+      const batch = writeBatch(db);
+      list.slice(s, s + 400).forEach(i => batch.set(doc(itemsCol()), {
+        name: i.name,
+        category: i.category || guessCategory(i.name),
+        bought: i.bought,
+        expiry: i.expiry,
+        createdAt: i.createdAt || new Date().toISOString()
+      }));
+      await batch.commit();
+    }
+    localStorage.setItem(KEY_MIGRATED, "1");
+    $("migrateBox").classList.add("hidden");
+    say("✓ クラウドに移しました");
+  } catch (e) { fail(e); }
+};
+
+/* ---------- ロジック ---------- */
 function guessCategory(name){
   if (/鮭|魚|刺身|さんま|あじ|さば|いわし|まぐろ|かつお/.test(name)) return "魚";
   if (/肉|豚|牛|鶏|ひき|ベーコン|ハム|ソーセージ/.test(name)) return "肉";
@@ -141,12 +250,11 @@ function guessCategory(name){
 }
 
 function addItem(name, bought, expiry){
-  name = (name||"").trim(); if (!name) return;
+  name = (name||"").trim(); if (!name || !uid) return;
   const category = guessCategory(name);
   bought = bought || todayStr();
   expiry = expiry || addDays(bought, DAYS[category] ?? 7);
-  items.push({ id: Date.now()+Math.random(), name, category, bought, expiry, createdAt: new Date().toISOString() });
-  save(); render();
+  addDoc(itemsCol(), { name, category, bought, expiry, createdAt: new Date().toISOString() }).catch(fail);
 }
 
 function render(){
@@ -171,9 +279,14 @@ function render(){
     const b1 = document.createElement("button"); b1.textContent = "入力日時";
     b1.onclick = () => alert("入力した日時：" + fmtDT(i.createdAt));
     const b2 = document.createElement("button"); b2.textContent = "期限を直す";
-    b2.onclick = () => { const v = prompt("賞味期限を入力（例：2026-12-25）", i.expiry); if (v) { i.expiry = v; save(); render(); } };
+    b2.onclick = () => {
+      const v = prompt("賞味期限を入力（例：2026-12-25）", i.expiry);
+      if (v) updateDoc(doc(db, "users", uid, "items", i.id), { expiry: v }).catch(fail);
+    };
     const b3 = document.createElement("button"); b3.textContent = "使い切った";
-    b3.onclick = () => { if (confirm(i.name + " を使い切りましたか？")) { items = items.filter(x => x.id !== i.id); save(); render(); } };
+    b3.onclick = () => {
+      if (confirm(i.name + " を使い切りましたか？")) deleteDoc(doc(db, "users", uid, "items", i.id)).catch(fail);
+    };
     row.append(b1, b2, b3); div.appendChild(row);
     $("list").appendChild(div);
   });
@@ -240,8 +353,6 @@ $("bulkAddBtn").onclick = () => {
   $("candidates").innerHTML = ""; $("receiptText").value = ""; $("bulkAddBtn").classList.add("hidden");
   say("一括登録しました");
 };
-
-render();
 </script>
 </body>
 </html>
